@@ -4,11 +4,14 @@ use coms327::{
     trainer::{
         game::{self, Mode},
         monster::Database,
+        pixel::battle_window,
     },
 };
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: poke327 [-s|--seed N] [--numtrainers N] [--data-dir DIR]
+const USAGE: &str =
+    "Usage: poke327 [-s|--seed N] [--numtrainers N] [--data-dir DIR] [--text-battles]
                [--local | --overworld-only | --encounters-only | --simulate [--turns N]]";
 
 fn main() {
@@ -20,6 +23,7 @@ fn main() {
         let mut source = None;
         let mut simulate = false;
         let mut turns = None;
+        let mut text_battles = false;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "-h" | "--help" => {
@@ -47,6 +51,7 @@ fn main() {
                     });
                 }
                 "--turns" => turns = Some(args.next().ok_or("missing turn count")?.parse()?),
+                "--text-battles" => text_battles = true,
                 value if seed.is_none() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
                     seed = Some(value.parse()?)
                 }
@@ -69,7 +74,22 @@ fn main() {
         } else {
             None
         };
-        game::play(seed, trainers, mode, database.as_ref())?;
+        if cfg!(target_os = "macos")
+            && !text_battles
+            && mode == Mode::Battles
+            && io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+        {
+            game::play_with_battle_ui(
+                seed,
+                trainers,
+                mode,
+                database.as_ref(),
+                Some(&mut battle_window),
+            )?;
+        } else {
+            game::play(seed, trainers, mode, database.as_ref())?;
+        }
         Ok(())
     });
 }

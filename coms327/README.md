@@ -48,10 +48,25 @@ Walk straight through a gate to enter a neighboring map. Press `f` and enter
 two coordinates to fly, or press `p` to teleport within the map.
 
 Win battles by knocking out the opponent's party. In a wild encounter, you
-can also use a capture ball or try to flee. The battle screen lists the
-available moves and items. The 1.08 mode shows encounter details before
-battles are introduced. For a fixed-length simulation, add `--seed 42 --turns 5`
-to the 1.04 command.
+can also use a capture ball or try to flee. The 1.08 mode shows encounter
+details before battles are introduced. For a fixed-length simulation, add
+`--seed 42 --turns 5` to the 1.04 command.
+
+### Pixel battles
+
+Start the trainer game normally. On macOS, battles open a separate pixel-art
+window when a graphical display is available. Use the arrow keys and Enter to
+select a command, Esc to go back, and Enter to return to the map when a
+battle ends. You can also press `1` or `2` to use a move, `p` for a potion,
+`r` for a revive, or `s` to switch creatures. In a wild battle, `b` throws
+a capture ball and `f` tries to flee. `Q` quits the game during a battle.
+
+To try a pixel battle right away, run `cargo run -- --seed 27 --numtrainers 0`,
+choose starter `1`, and press `4` once to step into a wild encounter.
+Append `--text-battles` to play battles in the terminal. The game also uses
+text battles automatically on other platforms or when a graphical display is
+unavailable. The macOS window builds with Apple's command line tools and
+requires no additional Rust crates.
 
 The game uses a small original sample roster by default when it cannot find
 course data. To use the course database, provide `--data-dir DIR` or set

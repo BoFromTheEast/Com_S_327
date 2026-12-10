@@ -1,13 +1,11 @@
-use super::monster::{attack, exchange, level_at, Database, Monster};
+use super::battle::{Battle, BattleAction, Item, Outcome, Party};
+use super::monster::{level_at, Database, Monster};
 use super::{Action, World};
 use crate::terminal::{Key, Terminal};
 use crate::terrain::{Direction, Tile, WorldPos};
 use crate::Rng;
 use std::fmt::Write;
 use std::io;
-
-const PARTY_LIMIT: usize = 6;
-const SUPPLIES: u8 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -23,76 +21,32 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Item {
-    Potion,
-    Revive,
+pub type BattleUi<'a> = dyn FnMut(&mut Battle<'_>, &mut Rng) -> io::Result<Option<Outcome>> + 'a;
+
+struct BattleInterface<'terminal, 'display> {
+    terminal: &'terminal Terminal,
+    display: Option<&'display mut BattleUi<'display>>,
 }
 
-struct Party {
-    members: Vec<Monster>,
-    balls: u8,
-    potions: u8,
-    revives: u8,
-}
-
-impl Party {
-    fn new(members: Vec<Monster>) -> Self {
-        Self {
-            members,
-            balls: SUPPLIES,
-            potions: SUPPLIES,
-            revives: SUPPLIES,
+impl BattleInterface<'_, '_> {
+    fn run(
+        &mut self,
+        party: &mut Party,
+        enemies: &mut [Monster],
+        wild: bool,
+        rng: &mut Rng,
+    ) -> io::Result<Outcome> {
+        let mut battle = Battle::new(party, enemies, wild);
+        if let Some(outcome) = battle.outcome() {
+            return Ok(outcome);
         }
-    }
-
-    fn summary(&self) -> String {
-        format!(
-            "Capture balls {}   Potions {}   Revives {}\n{}",
-            self.balls,
-            self.potions,
-            self.revives,
-            roster(&self.members)
-        )
-    }
-
-    fn use_item(&mut self, item: Item, member: usize) -> Option<String> {
-        let monster = self.members.get_mut(member)?;
-        let name = match item {
-            Item::Potion if self.potions > 0 && monster.hp > 0 && monster.hp < monster.max_hp() => {
-                self.potions -= 1;
-                monster.hp = (monster.hp + 20).min(monster.max_hp());
-                "Potion"
+        if let Some(display) = self.display.as_deref_mut() {
+            if let Some(outcome) = display(&mut battle, rng)? {
+                return Ok(outcome);
             }
-            Item::Revive if self.revives > 0 && monster.hp == 0 => {
-                self.revives -= 1;
-                monster.hp = (monster.max_hp() / 2).max(1);
-                "Revive"
-            }
-            _ => return None,
-        };
-        Some(format!("{name} used on {}.", monster.name))
-    }
-
-    fn restock(&mut self) {
-        self.balls = SUPPLIES;
-        self.potions = SUPPLIES;
-        self.revives = SUPPLIES;
-    }
-
-    fn heal(&mut self) {
-        for member in &mut self.members {
-            member.hp = member.max_hp();
         }
+        run_terminal_battle(self.terminal, &mut battle, rng)
     }
-}
-
-enum Outcome {
-    Won,
-    Lost,
-    Captured,
-    Fled,
-    Quit,
 }
 
 pub fn play(
@@ -101,7 +55,21 @@ pub fn play(
     mode: Mode,
     db: Option<&Database>,
 ) -> io::Result<()> {
+    play_with_battle_ui(seed, trainers, mode, db, None)
+}
+
+pub fn play_with_battle_ui<'display>(
+    seed: u64,
+    trainers: Option<usize>,
+    mode: Mode,
+    db: Option<&Database>,
+    display: Option<&'display mut BattleUi<'display>>,
+) -> io::Result<()> {
     let terminal = Terminal::new(false)?;
+    let mut battle_interface = BattleInterface {
+        terminal: &terminal,
+        display,
+    };
     let mut rng = Rng::new(seed ^ 0xf00a_1ac8);
     let mut world = World::new(seed, trainers, db);
     let mut party = Party::new(match db {
@@ -136,7 +104,12 @@ pub fn play(
                 }
                 Action::Trainer(index) => {
                     match encounter_trainer(
-                        &terminal, &mut world, &mut party, index, mode, &mut rng,
+                        &mut battle_interface,
+                        &mut world,
+                        &mut party,
+                        index,
+                        mode,
+                        &mut rng,
                     )? {
                         Some(status) => message = status,
                         None => break,
@@ -224,7 +197,7 @@ pub fn play(
                         break;
                     }
                 } else {
-                    match battle(&terminal, &mut party, &mut wild, true, &mut rng)? {
+                    match battle_interface.run(&mut party, &mut wild, true, &mut rng)? {
                         Outcome::Won => {
                             message = format!("The wild {} was knocked out.", wild[0].name)
                         }
@@ -245,7 +218,14 @@ pub fn play(
         }
         let turn = world.advance();
         while let Some(index) = world.area_mut().advance(&turn, mode == Mode::Battles) {
-            match encounter_trainer(&terminal, &mut world, &mut party, index, mode, &mut rng)? {
+            match encounter_trainer(
+                &mut battle_interface,
+                &mut world,
+                &mut party,
+                index,
+                mode,
+                &mut rng,
+            )? {
                 Some(status) => message = status,
                 None => break 'game,
             }
@@ -325,7 +305,8 @@ fn show_help(terminal: &Terminal, mode: Mode) -> io::Result<bool> {
     }
     if mode == Mode::Battles {
         help.push_str(
-            "In battle, press a number to use a move. In the wild, b captures and f flees.\n",
+            "In a battle window, use arrows and Enter to choose a command.\n\
+             Press a number for a move. In the wild, b captures and f flees.\n",
         );
     }
     help.push_str("\nPress any key to return to the map. Q quits.\n");
@@ -357,7 +338,7 @@ fn choose_starter(
 }
 
 fn encounter_trainer(
-    terminal: &Terminal,
+    interface: &mut BattleInterface<'_, '_>,
     world: &mut World,
     party: &mut Party,
     index: usize,
@@ -371,7 +352,7 @@ fn encounter_trainer(
     }
     let status = match mode {
         Mode::Battles => {
-            match battle(terminal, party, &mut trainer.party, false, rng)? {
+            match interface.run(party, &mut trainer.party, false, rng)? {
                 Outcome::Won => trainer.defeated = true,
                 Outcome::Lost => return Ok(Some("Your party was knocked out.".into())),
                 Outcome::Quit => return Ok(None),
@@ -382,7 +363,7 @@ fn encounter_trainer(
             format!("{name} was defeated.")
         }
         Mode::Encounters => {
-            if !inspect_monsters(terminal, name, &trainer.party)? {
+            if !inspect_monsters(interface.terminal, name, &trainer.party)? {
                 return Ok(None);
             }
             format!("You met a {name}.")
@@ -395,36 +376,16 @@ fn encounter_trainer(
     Ok(Some(status))
 }
 
-fn battle(
+fn run_terminal_battle(
     terminal: &Terminal,
-    party: &mut Party,
-    enemies: &mut [Monster],
-    wild: bool,
+    battle: &mut Battle<'_>,
     rng: &mut Rng,
 ) -> io::Result<Outcome> {
-    let mut opponent = 0;
-    let mut active = match party.members.iter().position(|member| member.hp > 0) {
-        Some(index) => index,
-        None => return Ok(Outcome::Lost),
-    };
-    let mut message = String::new();
-    loop {
-        if enemies[opponent].hp == 0 {
-            opponent += 1;
-            if opponent == enemies.len() {
-                return Ok(Outcome::Won);
-            }
-        }
-        if party.members[active].hp == 0 {
-            match party.members.iter().position(|member| member.hp > 0) {
-                Some(index) => {
-                    active = index;
-                    writeln!(message, "{} joins the battle.", party.members[index].name).unwrap();
-                }
-                None => return Ok(Outcome::Lost),
-            }
-        }
-        let foe = &mut enemies[opponent];
+    while battle.outcome().is_none() {
+        let wild = battle.is_wild();
+        let party = battle.party();
+        let player = battle.player();
+        let foe = battle.opponent();
         let mut screen = format!(
             "{}\n\nYour creature\n{}\n\n{}\n{}\n\n",
             if wild {
@@ -432,11 +393,11 @@ fn battle(
             } else {
                 "Trainer battle"
             },
-            party.members[active].describe(),
+            player.describe(),
             if wild { "Wild creature" } else { "Opponent" },
             foe.describe()
         );
-        for (index, mv) in party.members[active].moves.iter().enumerate() {
+        for (index, mv) in player.moves.iter().enumerate() {
             writeln!(screen, "[{}] {}", index + 1, mv.name).unwrap();
         }
         writeln!(
@@ -448,61 +409,36 @@ fn battle(
         if wild {
             writeln!(screen, "[b] Capture ball ({})   [f] Flee", party.balls).unwrap();
         }
-        writeln!(screen, "{message}").unwrap();
+        writeln!(screen, "{}", battle.message()).unwrap();
         terminal.show(&screen)?;
         let key = terminal.key()?;
-        if let Some(mv) = selection(key, party.members[active].moves.len()) {
-            message = exchange(&mut party.members[active], foe, mv, rng);
-            continue;
-        }
-        let action = match key {
-            Key::Eof | Key::Char('Q') => return Ok(Outcome::Quit),
-            Key::Char('b') if wild && party.balls > 0 && party.members.len() < PARTY_LIMIT => {
-                party.balls -= 1;
-                return Ok(Outcome::Captured);
-            }
-            Key::Char('b') if wild => {
-                message = if party.balls == 0 {
-                    "You have no capture balls."
-                } else {
-                    "Your party is full."
-                }
-                .into();
-                continue;
-            }
-            Key::Char('f') if wild => {
-                if rng.chance(95) {
-                    return Ok(Outcome::Fled);
-                }
-                Some("You could not flee.".into())
-            }
-            Key::Char('p' | 'r' | 's') => {
-                let (selected, exit) = choose_member(terminal, &party.members)?;
-                if exit {
-                    return Ok(Outcome::Quit);
-                }
-                let Some(index) = selected else { continue };
-                match key {
-                    Key::Char('p') => party.use_item(Item::Potion, index),
-                    Key::Char('r') => party.use_item(Item::Revive, index),
-                    _ if party.members[index].hp > 0 && index != active => {
-                        active = index;
-                        Some(format!("{} joins the battle.", party.members[index].name))
-                    }
-                    _ => None,
-                }
-            }
-            _ => continue,
-        };
-        if let Some(action) = action {
-            message = format!(
-                "{action}\n{}",
-                attack(foe, &mut party.members[active], 0, rng)
-            );
+        let action = if let Some(index) = selection(key, player.moves.len()) {
+            BattleAction::Move(index)
         } else {
-            message = "That choice cannot be used on this party member.".into();
-        }
+            match key {
+                Key::Eof | Key::Char('Q') => BattleAction::Quit,
+                Key::Char('b') if wild => BattleAction::Capture,
+                Key::Char('f') if wild => BattleAction::Flee,
+                Key::Char('p' | 'r' | 's') => {
+                    let (selected, exit) = choose_member(terminal, &party.members)?;
+                    if exit {
+                        BattleAction::Quit
+                    } else if let Some(index) = selected {
+                        match key {
+                            Key::Char('p') => BattleAction::Potion(index),
+                            Key::Char('r') => BattleAction::Revive(index),
+                            _ => BattleAction::Switch(index),
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        battle.apply(action, rng);
     }
+    Ok(battle.outcome().expect("the battle has finished"))
 }
 
 fn choose_member(terminal: &Terminal, members: &[Monster]) -> io::Result<(Option<usize>, bool)> {
@@ -583,8 +519,8 @@ fn show_bag(terminal: &Terminal, party: &mut Party) -> io::Result<bool> {
     let mut message = String::new();
     loop {
         terminal.show(&format!(
-            "Bag\n{}\n[p] Potion   [r] Revive   [e] Exit\n{message}\n",
-            party.summary()
+            "Bag\nCapture balls {}   Potions {}   Revives {}\n{}\n[p] Potion   [r] Revive   [e] Exit\n{message}\n",
+            party.balls, party.potions, party.revives, roster(&party.members)
         ))?;
         let item = match terminal.key()? {
             Key::Char('p') => Item::Potion,

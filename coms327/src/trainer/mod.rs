@@ -1,5 +1,10 @@
+pub mod battle;
+mod battle_scene;
 pub mod game;
 pub mod monster;
+pub mod pixel;
+mod pixel_window;
+mod sprites;
 
 use crate::terrain::{
     Direction, Map, Point, Tile, Traveler, WorldPos, CELLS, HEIGHT, NEIGHBORS, WIDTH,

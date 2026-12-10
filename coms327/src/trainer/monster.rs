@@ -288,48 +288,11 @@ pub fn attack(attacker: &Monster, defender: &mut Monster, mv: usize, rng: &mut R
     format!("{} used {} and {result}.", attacker.name, mv.name)
 }
 
-pub fn exchange(player: &mut Monster, opponent: &mut Monster, mv: usize, rng: &mut Rng) -> String {
-    let player_order = (player.moves[mv].priority, player.stats[5]);
-    let opponent_order = (opponent.moves[0].priority, opponent.stats[5]);
-    let player_first =
-        player_order > opponent_order || (player_order == opponent_order && rng.chance(50));
-    let (first, second, first_move, second_move) = if player_first {
-        (player, opponent, mv, 0)
-    } else {
-        (opponent, player, 0, mv)
-    };
-    let mut message = attack(first, second, first_move, rng);
-    if second.hp > 0 {
-        message.push('\n');
-        message.push_str(&attack(second, first, second_move, rng));
-    }
-    message
-}
-
 fn basic_move() -> Move {
     Move {
         name: "Strike".into(),
         power: 40,
         accuracy: 100,
         priority: 0,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_knocked_out_creature_cannot_counterattack() {
-        let mut rng = Rng::new(7);
-        let db = Database::sample();
-        let mut player = db.generate(&mut rng, 100);
-        let mut opponent = db.generate(&mut rng, 1);
-        player.moves = vec![basic_move()];
-        player.moves[0].priority = 10;
-        let hp = player.hp;
-        exchange(&mut player, &mut opponent, 0, &mut rng);
-        assert_eq!(opponent.hp, 0);
-        assert_eq!(player.hp, hp);
     }
 }
